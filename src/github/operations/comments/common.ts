@@ -29,6 +29,63 @@ export function createBranchLink(
   return `\n[View branch](${branchUrl})`;
 }
 
+export type FinishedLane = {
+  kind: string;
+  reviewId: number;
+  findings: number;
+  coverageComplete: boolean;
+};
+
+const LANE_LABEL: Record<string, string> = {
+  code: "Code review",
+  security: "Security review",
+  policy: "Policy review",
+};
+
+/**
+ * Replaces the "working…" tracking comment once reviews are posted, so the PR
+ * shows what finished, with links, instead of a comment that never stops working.
+ */
+export function createFinishedBody(args: {
+  owner: string;
+  repo: string;
+  prNumber: number;
+  runId: string;
+  lanes: FinishedLane[];
+  failures: { kind: string; message: string }[];
+  durationMs?: number;
+}): string {
+  const base = `${GITHUB_SERVER_URL}/${args.owner}/${args.repo}`;
+  const lines = args.lanes.map((lane) => {
+    const url = `${base}/pull/${args.prNumber}#pullrequestreview-${lane.reviewId}`;
+    const found =
+      lane.findings === 0
+        ? "no findings"
+        : `${lane.findings} finding${lane.findings === 1 ? "" : "s"}`;
+    return `- ✅ [${LANE_LABEL[lane.kind] ?? lane.kind}](${url}): ${found}${lane.coverageComplete ? "" : " (coverage incomplete)"}`;
+  });
+  for (const failure of args.failures)
+    lines.push(
+      `- ❌ ${LANE_LABEL[failure.kind] ?? failure.kind} failed: ${failure.message.replace(/\s+/g, " ").slice(0, 300)}`,
+    );
+  const seconds = args.durationMs ? Math.round(args.durationMs / 1000) : 0;
+  const took = seconds
+    ? ` in ${seconds >= 60 ? `${Math.floor(seconds / 60)}m ${seconds % 60}s` : `${seconds}s`}`
+    : "";
+  const label = args.failures.length
+    ? args.lanes.length
+      ? "partly finished"
+      : "failed"
+    : "finished";
+  return `${brandedHeader(`review ${label}`)}
+
+${args.failures.length ? "Some reviews could not finish" : "Reviews posted"}${took}.
+
+${lines.join("\n")}
+
+${createJobRunLink(args.owner, args.repo, args.runId)}`;
+}
+
 export type CommentType =
   | "default"
   | "benchmark"

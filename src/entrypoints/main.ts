@@ -57,6 +57,10 @@ import type { Candidate } from "../runtime/schemas";
 import type { PreparedContext } from "../prompts/types";
 import { fetchCorvidComment } from "../github/operations/comments/fetch-corvid-comment";
 import { updateCorvidComment } from "../github/operations/comments/update-corvid-comment";
+import {
+  createFinishedBody,
+  type FinishedLane,
+} from "../github/operations/comments/common";
 import { updateCommentBody } from "../github/operations/comment-logic";
 import { GITHUB_SERVER_URL } from "../github/api/config";
 import {
@@ -174,6 +178,54 @@ async function markTrackingCommentFailed(args: {
   }
 }
 
+/** Rewrites the tracking comment with what finished, linking each posted review. */
+async function markTrackingCommentFinished(args: {
+  octokit: ReturnType<typeof createOctokit>;
+  context: ReturnType<typeof parseGitHubContext>;
+  trackingCommentId?: number;
+  lanes: FinishedLane[];
+  failures: { kind: string; message: string }[];
+  durationMs: number;
+}): Promise<boolean> {
+  const { octokit, context, trackingCommentId } = args;
+  if (!trackingCommentId || !isEntityContext(context)) return false;
+  try {
+    const { owner, repo } = context.repository;
+    const fetched = await fetchCorvidComment(octokit, {
+      owner,
+      repo,
+      commentId: trackingCommentId,
+      isPullRequestReviewCommentEvent:
+        context.eventName === "pull_request_review_comment",
+    });
+    const policyNote = (fetched.comment.body ?? "").match(
+      /^> Policy review was skipped[^\n]*$/m,
+    )?.[0];
+    const body = createFinishedBody({
+      owner,
+      repo,
+      prNumber: context.entityNumber,
+      runId: context.runId,
+      lanes: args.lanes,
+      failures: args.failures,
+      durationMs: args.durationMs,
+    });
+    await updateCorvidComment(octokit.rest, {
+      owner,
+      repo,
+      commentId: trackingCommentId,
+      body: policyNote ? `${body}\n\n${policyNote}` : body,
+      isPullRequestReviewComment: fetched.isPRReviewComment,
+    });
+    return true;
+  } catch (error) {
+    console.warn(
+      `corvid: failed to update tracking comment ${trackingCommentId} after reviews: ${getErrorMessage(error)}`,
+    );
+    return false;
+  }
+}
+
 async function markTrackingCommentPolicySkipped(args: {
   octokit: ReturnType<typeof createOctokit>;
   context: ReturnType<typeof parseGitHubContext>;
@@ -213,6 +265,8 @@ async function run(): Promise<void> {
   let parsedContext: ReturnType<typeof parseGitHubContext> | null = null;
   let octokit: ReturnType<typeof createOctokit> | null = null;
   let trackingCommentId: number | undefined;
+  let trackingFinalized = false;
+  const coverageByKind = new Map<string, boolean>();
   const diagnosticsEnabled = envFlag("CORVID_DIAGNOSTICS", true);
   const runnerTemp = process.env.RUNNER_TEMP || "/tmp";
   const diagnosticsDirectory =
@@ -799,6 +853,7 @@ async function run(): Promise<void> {
             checkpoint: checkpoints.get(result.kind),
           });
           recordPosted(validated, result.kind, postedAnchors);
+          coverageByKind.set(result.kind, result.validated.coverageComplete);
           console.log(
             `corvid: posted ${result.kind} review #${post.reviewId} immediately after lane completion`,
           );
@@ -835,6 +890,23 @@ async function run(): Promise<void> {
       );
     }
 
+    trackingFinalized = await markTrackingCommentFinished({
+      octokit,
+      context,
+      trackingCommentId,
+      lanes: settled.posted.map(({ kind, post }) => ({
+        kind,
+        reviewId: post.reviewId,
+        findings: post.totalApproved,
+        coverageComplete: coverageByKind.get(kind) ?? true,
+      })),
+      failures: settled.errors.map((failure) => ({
+        kind: failure.kind,
+        message: `${failure.phase}: ${getErrorMessage(failure.error)}`,
+      })),
+      durationMs: Date.now() - preparationStartedAt,
+    });
+
     if (settled.errors.length > 0) {
       throw new Error(
         `corvid: ${settled.errors.length} review lane(s) failed after successful lanes were preserved: ` +
@@ -853,7 +925,8 @@ async function run(): Promise<void> {
       status: "failed",
       error: errorMessage,
     });
-    if (octokit && parsedContext) {
+    // A partly finished run already wrote its outcome; don't overwrite the review links.
+    if (octokit && parsedContext && !trackingFinalized) {
       await markTrackingCommentFailed({
         octokit,
         context: parsedContext,

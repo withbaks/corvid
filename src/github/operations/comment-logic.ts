@@ -83,6 +83,13 @@ export function updateCommentBody(input: CommentUpdateInput): string {
   // First, remove the "corvid is working…" message (and support legacy wording)
   const workingPattern = /corvid is working[…\.]{1,3}(?:\s*<img[^>]*>)?/i;
   let bodyContent = originalBody.replace(workingPattern, "").trim();
+  // The status lines from createCommentBody; a finished comment must not still say it is working.
+  bodyContent = bodyContent
+    .replace(
+      /^(?:Working on this PR|Reviewing code and running a security check|Running a fresh review without prior PR comments|Running a security check|Reading the failed checks and working on a fix|Merging the base branch and resolving conflicts)…\s*$/gm,
+      "",
+    )
+    .trim();
 
   // Remove initial placeholder follow-up text when present
   bodyContent = bodyContent.replace(
