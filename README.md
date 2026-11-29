@@ -49,7 +49,12 @@ concurrency:
 
 jobs:
   corvid:
-    if: github.actor != 'github-actions[bot]'
+    # Comment commands only start a run for the owner, members and collaborators.
+    # corvid checks write access again before acting; this skips runs for everyone else.
+    if: >-
+      github.actor != 'github-actions[bot]' &&
+      (github.event_name == 'pull_request' ||
+       contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association))
     runs-on: ubuntu-latest
     timeout-minutes: 75
     steps:
