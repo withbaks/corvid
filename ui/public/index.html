@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>corvid</title>
+    <link rel="icon" href="/corvid.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <a class="brand" href="#/" aria-label="corvid home">
+        <img src="/corvid.svg" alt="" width="26" height="26" />
+        <span>corvid</span>
+      </a>
+      <nav class="tabs" role="tablist">
+        <a href="#/" data-tab="pulls" role="tab">Pull requests</a>
+        <a href="#/runs" data-tab="runs" role="tab">Runs</a>
+        <a href="#/setup" data-tab="setup" role="tab">Setup</a>
+      </nav>
+      <div id="who" class="who"></div>
+    </header>
+
+    <main id="view-pulls" class="layout">
+      <aside class="pane repos">
+        <div class="pane-head">
+          <input
+            id="repo-filter"
+            type="search"
+            placeholder="Filter repositories"
+            aria-label="Filter repositories"
+          />
+        </div>
+        <ul id="repo-list" class="list"></ul>
+      </aside>
+
+      <section class="pane prs">
+        <div class="pane-head">
+          <h2 id="repo-title">Choose a repository</h2>
+          <div class="filters" role="group" aria-label="Pull request filter">
+            <button data-filter="all" class="chip active">All</button>
+            <button data-filter="failing" class="chip">CI failing</button>
+            <button data-filter="conflicts" class="chip">Conflicts</button>
+            <button data-filter="unreviewed" class="chip">Not reviewed</button>
+          </div>
+        </div>
+        <ul id="pr-list" class="list"></ul>
+      </section>
+
+      <section class="pane detail" id="detail">
+        <div class="empty">
+          <p>
+            Select a pull request to see corvid's findings, checks, and actions.
+          </p>
+        </div>
+      </section>
+    </main>
+
+    <main id="view-runs" class="runs-page" hidden>
+      <div class="runs-inner">
+        <h2>Runs on this computer</h2>
+        <p class="muted">
+          Reviews, fixes, merges and questions run here are private until you
+          push or publish them.
+        </p>
+        <div id="runs-table"></div>
+      </div>
+    </main>
+
+    <main id="view-setup" class="setup" hidden>
+      <section class="setup-form">
+        <h2>Set up corvid in a repository</h2>
+        <p class="muted">
+          Choose settings, then add the generated workflow files to
+          <code>.github/workflows/</code> and an
+          <code>OPENAI_API_KEY</code> repository secret.
+        </p>
+        <form id="setup-form">
+          <fieldset>
+            <legend>Model</legend>
+            <label
+              >Review model
+              <select name="model">
+                <option value="gpt-5.5">gpt-5.5 (best)</option>
+                <option value="gpt-5.4">gpt-5.4</option>
+                <option value="gpt-5.4-mini">gpt-5.4-mini (low cost)</option>
+                <option value="gpt-5.3-codex">gpt-5.3-codex</option>
+              </select>
+            </label>
+            <label
+              >Fix / resolve model
+              <select name="fixModel">
+                <option value="">Same as review model</option>
+                <option value="gpt-5.5">gpt-5.5</option>
+                <option value="gpt-5.3-codex">gpt-5.3-codex</option>
+                <option value="gpt-5.4-mini">gpt-5.4-mini</option>
+              </select>
+            </label>
+            <label
+              >Reasoning effort
+              <select name="effort">
+                <option>minimal</option>
+                <option>low</option>
+                <option selected>medium</option>
+                <option>high</option>
+                <option>xhigh</option>
+              </select>
+            </label>
+          </fieldset>
+          <fieldset>
+            <legend>Reviews</legend>
+            <label class="check"
+              ><input type="checkbox" name="security" checked /> Security review
+              on every PR</label
+            >
+            <label class="check"
+              ><input type="checkbox" name="validator" /> Second-pass validator
+              (fewer false positives, slower)</label
+            >
+            <label class="check"
+              ><input type="checkbox" name="incremental" checked /> Incremental
+              reviews on new pushes</label
+            >
+          </fieldset>
+          <fieldset>
+            <legend>CI fixes and conflicts</legend>
+            <label
+              >Verify command
+              <span class="muted">(run before pushing a fix)</span>
+              <input name="verify" placeholder="npm ci && npm test" />
+            </label>
+            <label class="check"
+              ><input type="checkbox" name="autofix" /> Fix failing CI
+              automatically</label
+            >
+            <label
+              >Workflows to watch <span class="muted">(comma separated)</span>
+              <input name="watch" value="ci" />
+            </label>
+            <label class="check"
+              ><input type="checkbox" name="appToken" /> Push with a GitHub App
+              token so CI re-runs on corvid's commits</label
+            >
+          </fieldset>
+          <fieldset>
+            <legend>Production signals</legend>
+            <label class="check"
+              ><input type="checkbox" name="prodtruth" /> Show reviews recent
+              ProdTruth errors</label
+            >
+            <label class="check"
+              ><input type="checkbox" name="posthog" /> Show reviews recent
+              PostHog exceptions</label
+            >
+          </fieldset>
+        </form>
+      </section>
+      <section class="setup-output" id="setup-output"></section>
+    </main>
+
+    <dialog id="confirm">
+      <form method="dialog">
+        <h3 id="confirm-title"></h3>
+        <p id="confirm-text"></p>
+        <div class="dialog-actions">
+          <button value="cancel" class="btn ghost">Cancel</button>
+          <button value="ok" class="btn primary" id="confirm-ok">
+            Post comment
+          </button>
+        </div>
+      </form>
+    </dialog>
+    <div id="toast" role="status" aria-live="polite"></div>
+    <script src="/markdown.js"></script>
+    <script src="/setup.js"></script>
+    <script src="/app.js"></script>
+  </body>
+</html>

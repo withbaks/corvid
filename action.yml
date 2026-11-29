@@ -1,0 +1,213 @@
+name: "corvid"
+description: "AI pull request reviews, CI fixes, and merge-conflict resolution, powered by your own OpenAI key."
+branding:
+  icon: "eye"
+  color: "purple"
+
+inputs:
+  openai_api_key:
+    description: "OpenAI API key (https://platform.openai.com/api-keys). Required."
+    required: true
+  github_token:
+    description: "GitHub token. Empty uses the workflow's GITHUB_TOKEN. Pass a GitHub App or fine-grained token when commits from /fix-ci and /resolve should start new CI runs (GITHUB_TOKEN pushes do not)."
+    required: false
+    default: ""
+  review_model:
+    description: "OpenAI model for code review. Default: gpt-5.5. Use gpt-5.4-mini for lower cost."
+    required: false
+    default: ""
+  security_model:
+    description: "Model used for security review. Same convention as review_model."
+    required: false
+    default: ""
+  review_skill_path:
+    description: "Path to a custom review skill markdown file (relative to repo root). Empty = use bundled default."
+    required: false
+    default: ""
+  security_skill_path:
+    description: "Path to a custom security review skill markdown file (relative to repo root). Empty = use bundled default."
+    required: false
+    default: ""
+  policy_review_skill_path:
+    description: "Path to the repository-owned policy review prompt markdown file, relative to repo root. Empty disables policy review."
+    required: false
+    default: ""
+  policy_review_model:
+    description: "Model used for policy review. Empty inherits review_model."
+    required: false
+    default: ""
+  enable_validator:
+    description: "Run a Pass 2 validator after the candidate pass. Higher quality, ~2× latency. Default: false (single-pass)."
+    required: false
+    default: "false"
+  run_security:
+    description: "On automatic PR events, run the security review alongside the code review (in parallel). Set 'false' to require explicit @corvid /security. Default: true."
+    required: false
+    default: "true"
+  incremental_review:
+    description: "Reuse complete per-lane reviews on synchronize events; unsafe or unavailable checkpoints fall back to full review."
+    required: false
+    default: "true"
+  fix_model:
+    description: "OpenAI model for /fix-ci and /resolve. Empty inherits review_model."
+    required: false
+    default: ""
+  reasoning_effort:
+    description: "OpenAI reasoning effort for every agent: minimal, low, medium, high, or xhigh. Default: medium."
+    required: false
+    default: "medium"
+  verify_command:
+    description: "Shell command corvid runs to check a fix or merge before pushing, e.g. 'bun test' or 'npm ci && npm test'. Runs without corvid's keys or tokens in its environment. Empty skips verification."
+    required: false
+    default: ""
+  auto_fix_ci:
+    description: "On workflow_run events for a failed run on a pull request branch, run /fix-ci automatically. At most one automatic fix per human push. Default: false."
+    required: false
+    default: "false"
+  prodtruth_url:
+    description: "ProdTruth API base URL. With the other prodtruth_* inputs, reviews see recent production errors that touch the changed code."
+    required: false
+    default: ""
+  prodtruth_token:
+    description: "ProdTruth read key for the project (ltr_..., from Project settings → Read key). Read-only, and limited to that project's logs and stats."
+    required: false
+    default: ""
+  prodtruth_organization_id:
+    description: "ProdTruth team (organization) id."
+    required: false
+    default: ""
+  prodtruth_project_id:
+    description: "ProdTruth project id."
+    required: false
+    default: ""
+  posthog_host:
+    description: "PostHog host, e.g. https://us.posthog.com, https://eu.posthog.com or your self-hosted URL."
+    required: false
+    default: "https://us.posthog.com"
+  posthog_project_id:
+    description: "PostHog project id. With posthog_api_key, reviews see exceptions from PostHog error tracking."
+    required: false
+    default: ""
+  posthog_api_key:
+    description: "PostHog personal API key with query:read scope."
+    required: false
+    default: ""
+  signals_days:
+    description: "How many days of production errors to look at. Default: 7."
+    required: false
+    default: "7"
+  agent_timeout_minutes:
+    description: "Total time budget per review pass, including retries and output repair. Default: 30 minutes; maximum: 120."
+    required: false
+    default: "30"
+  diagnostics:
+    description: "Write a bounded, sanitized diagnostics artifact and job summary. Default: true."
+    required: false
+    default: "true"
+  diagnostic_payloads:
+    description: "Include redacted structured submission payloads in diagnostics. Default: false."
+    required: false
+    default: "false"
+
+outputs:
+  contains_trigger:
+    description: "Whether the event matched a corvid trigger (true/false)"
+    value: ${{ steps.corvid.outputs.contains_trigger }}
+  code_review_id:
+    description: "ID of the code review submitted to GitHub, when one was posted"
+    value: ${{ steps.corvid.outputs.code_review_id }}
+  security_review_id:
+    description: "ID of the security review submitted to GitHub, when one was posted"
+    value: ${{ steps.corvid.outputs.security_review_id }}
+  policy_review_id:
+    description: "ID of the policy review submitted to GitHub, when one was posted"
+    value: ${{ steps.corvid.outputs.policy_review_id }}
+  fix_status:
+    description: "Result of /fix-ci or /resolve: pushed, no_change, skipped, or needs_human"
+    value: ${{ steps.corvid.outputs.fix_status }}
+  fix_commit:
+    description: "SHA of the commit corvid pushed, when it pushed one"
+    value: ${{ steps.corvid.outputs.fix_commit }}
+  diagnostics_path:
+    description: "Directory containing the diagnostics artifact, when diagnostics are enabled"
+    value: ${{ steps.corvid.outputs.diagnostics_path }}
+  diagnostics_name:
+    description: "Unique diagnostics artifact name for this action invocation"
+    value: ${{ steps.corvid.outputs.diagnostics_name }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Mask OpenAI API key
+      shell: bash
+      run: echo "::add-mask::${{ inputs.openai_api_key }}"
+
+    - name: Mask production signal keys
+      if: ${{ inputs.prodtruth_token != '' || inputs.posthog_api_key != '' }}
+      shell: bash
+      run: |
+        [ -n "${{ inputs.prodtruth_token }}" ] && echo "::add-mask::${{ inputs.prodtruth_token }}"
+        [ -n "${{ inputs.posthog_api_key }}" ] && echo "::add-mask::${{ inputs.posthog_api_key }}"
+        true
+
+    - name: Setup Bun
+      uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+      with:
+        bun-version: 1.2.11
+
+    - name: Install corvid dependencies
+      shell: bash
+      run: |
+        cd "${GITHUB_ACTION_PATH}"
+        bun install --frozen-lockfile
+
+    - name: Prepare corvid diagnostics
+      if: ${{ inputs.diagnostics != 'false' }}
+      shell: bash
+      run: |
+        diagnostics_dir=$(mktemp -d "${RUNNER_TEMP}/corvid-diagnostics-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-XXXXXX")
+        echo "CORVID_DIAGNOSTICS_DIR=$diagnostics_dir" >> "$GITHUB_ENV"
+
+    - name: Run corvid
+      id: corvid
+      shell: bash
+      run: |
+        bun run "${GITHUB_ACTION_PATH}/src/entrypoints/main.ts"
+      env:
+        OPENAI_API_KEY: ${{ inputs.openai_api_key }}
+        OVERRIDE_GITHUB_TOKEN: ${{ inputs.github_token != '' && inputs.github_token || github.token }}
+        DEFAULT_WORKFLOW_TOKEN: ${{ github.token }}
+        REVIEW_MODEL: ${{ inputs.review_model }}
+        SECURITY_MODEL: ${{ inputs.security_model }}
+        REVIEW_SKILL_PATH: ${{ inputs.review_skill_path }}
+        SECURITY_SKILL_PATH: ${{ inputs.security_skill_path }}
+        POLICY_REVIEW_SKILL_PATH: ${{ inputs.policy_review_skill_path }}
+        POLICY_REVIEW_MODEL: ${{ inputs.policy_review_model }}
+        ENABLE_VALIDATOR: ${{ inputs.enable_validator }}
+        RUN_SECURITY: ${{ inputs.run_security }}
+        INCREMENTAL_REVIEW: ${{ inputs.incremental_review }}
+        CORVID_AGENT_TIMEOUT_MINUTES: ${{ inputs.agent_timeout_minutes }}
+        CORVID_REASONING_EFFORT: ${{ inputs.reasoning_effort }}
+        FIX_MODEL: ${{ inputs.fix_model }}
+        VERIFY_COMMAND: ${{ inputs.verify_command }}
+        AUTO_FIX_CI: ${{ inputs.auto_fix_ci }}
+        PRODTRUTH_URL: ${{ inputs.prodtruth_url }}
+        PRODTRUTH_TOKEN: ${{ inputs.prodtruth_token }}
+        PRODTRUTH_ORGANIZATION_ID: ${{ inputs.prodtruth_organization_id }}
+        PRODTRUTH_PROJECT_ID: ${{ inputs.prodtruth_project_id }}
+        POSTHOG_HOST: ${{ inputs.posthog_host }}
+        POSTHOG_PROJECT_ID: ${{ inputs.posthog_project_id }}
+        POSTHOG_API_KEY: ${{ inputs.posthog_api_key }}
+        SIGNALS_DAYS: ${{ inputs.signals_days }}
+        CORVID_DIAGNOSTICS: ${{ inputs.diagnostics }}
+        CORVID_DIAGNOSTIC_PAYLOADS: ${{ inputs.diagnostic_payloads }}
+
+    - name: Upload corvid diagnostics
+      if: ${{ always() && inputs.diagnostics != 'false' && steps.corvid.outputs.diagnostics_path != '' }}
+      continue-on-error: true
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      with:
+        name: ${{ steps.corvid.outputs.diagnostics_name }}
+        path: ${{ steps.corvid.outputs.diagnostics_path }}
+        retention-days: 3
+        if-no-files-found: warn

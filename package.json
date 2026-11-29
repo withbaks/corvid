@@ -1,0 +1,39 @@
+{
+  "name": "corvid",
+  "version": "1.0.0",
+  "description": "AI pull request reviews, CI fixes and merge-conflict resolution for GitHub, powered by OpenAI",
+  "private": true,
+  "license": "MIT",
+  "author": "Korede Bakare",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/withbaks/corvid.git"
+  },
+  "scripts": {
+    "ui": "bun ui/server.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test",
+    "format": "prettier --write \"src/**/*.ts\" \"ui/**/*.{ts,js,css,html}\"",
+    "format:check": "prettier --check \"src/**/*.ts\" \"ui/**/*.{ts,js,css,html}\""
+  },
+  "dependencies": {
+    "@actions/core": "^1.10.1",
+    "@actions/github": "^6.0.1",
+    "@mariozechner/pi-agent-core": "0.73.0",
+    "@mariozechner/pi-ai": "0.73.0",
+    "@mariozechner/pi-coding-agent": "0.73.0",
+    "@octokit/auth-app": "^7.1.5",
+    "@octokit/graphql": "^8.2.2",
+    "@octokit/rest": "^21.1.1",
+    "@octokit/webhooks-types": "^7.6.1",
+    "shell-quote": "^1.8.3",
+    "zod": "^3.24.4"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "@types/node": "^20.0.0",
+    "@types/shell-quote": "^1.7.5",
+    "prettier": "^3.5.3",
+    "typescript": "^5.6.0"
+  }
+}
