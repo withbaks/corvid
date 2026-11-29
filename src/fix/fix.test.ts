@@ -252,7 +252,8 @@ describe("runFixCi", () => {
       git(["log", "-1", "--format=%B", pushed], { cwd: origin }),
     ).toContain("Corvid-Fix: ci");
     expect(reports[0]).toContain("The greeting lacked punctuation.");
-    expect(reports[0]).toContain("passes on the result");
+    expect(reports[0]).toContain("Checks pass after the change.");
+    expect(reports[0]).toContain("| ❌ | ✅ |");
     expect(reports[0]).toContain("do not start new workflow runs");
   });
 

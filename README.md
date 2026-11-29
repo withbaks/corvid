@@ -98,12 +98,17 @@ GitHub does not start workflows for commits pushed with the default `GITHUB_TOKE
 
 ## How fixes stay safe
 
-- **Fixes are checked before pushing.** If `verify_command` is set, it must pass before corvid pushes anything. The agent can also run it while working.
+- **Checks run before and after every fix.** corvid finds the repository's own install, typecheck, lint and test commands from `package.json` (using whichever of npm, pnpm, yarn or bun the lockfile shows), `pyproject.toml` or `requirements.txt` (inside a private virtualenv), `go.mod`, `Cargo.toml` or a `Makefile`. `verify_command` overrides this. Checks run once on the untouched code and again on the result:
+  - **Fix CI** is only pushed when the checks pass afterwards.
+  - **Merges and production fixes** may also be pushed when the repository was already failing, as long as they don't fail sooner or more. A repository that was already red is never blamed on corvid, and a change that breaks passing checks is never pushed.
+  - The report shows a before/after table for each step. The agent can run the same checks while it works, and anything those runs leave behind (coverage files, rewritten lockfiles) is removed so it never gets committed.
+- **Safety gates on every change.** Whatever the model says, a fix or resolution is refused if it deletes or renames away a test file, touches `.github/workflows/`, `.git` or `.corvid/`, adds something that looks like a credential (AWS, GitHub, OpenAI-style, Slack, Google or PostHog keys, private keys), or is larger than `max_diff_bytes`. For merges, only what corvid wrote is checked, not what the base branch brought in.
+- **Optional Docker sandbox.** With `sandbox: docker` (or `auto`, the dashboard's default), checks run in a throwaway container. Only the checkout is mounted, no environment or credentials are passed in, all capabilities are dropped, and memory, CPU and process counts are capped.
 - **No fork pushes, no force-pushes.** corvid only pushes to branches in the same repository and never forces. If the branch moved while it worked, the push is rejected.
 - **Workflow files are off-limits.** The agent cannot edit `.git` or `.github/workflows/`, and a result that touches them is never pushed.
 - **No weakened checks.** The agent is told never to delete, skip or loosen tests, lint or type checks. When it isn't confident, it explains what it found instead of pushing.
 - **Conflicts must be fully resolved.** A resolution is rejected if any conflict marker remains. Binary and workflow-file conflicts are left to a person.
-- **No secrets in the verify command.** It runs with every token and API key removed from its environment.
+- **No secrets in checks.** On the host, checks run with every token and API key removed from their environment. In Docker they get no environment at all.
 - **Only collaborators can trigger it.** Commands only run for users with write access to the repository.
 
 ## Production signals (ProdTruth and PostHog)
@@ -135,7 +140,10 @@ ProdTruth stack frames are read from a `stack` or `stackTrace` field in the log 
 | `policy_review_model` | review model | Model for policy review |
 | `fix_model` | review model | Model for `/fix-ci` and `/resolve` |
 | `reasoning_effort` | `medium` | `minimal`, `low`, `medium`, `high` or `xhigh` |
-| `verify_command` | – | Shell command that must pass before corvid pushes |
+| `verify_command` | – | Check command to run before and after a fix. Overrides discovery |
+| `discover_checks` | `true` | Find install, typecheck, lint and test commands from the repository |
+| `sandbox` | `host` | Where checks run: `host`, `docker` or `auto` |
+| `max_diff_bytes` | `200000` | Larger fixes and resolutions are never pushed |
 | `auto_fix_ci` | `false` | Fix failing CI on `workflow_run` events |
 | `github_token` | workflow token | Token for API calls and pushes. Use an App token to re-trigger CI |
 | `run_security` | `true` | Run the security review on every PR |
@@ -183,7 +191,14 @@ The dashboard signs in to GitHub through the GitHub CLI (`gh auth login`) or a `
 - **History and Runs:** every run is saved with its live log, tokens and cost, in this pull request's history and across all repositories.
 - **Setup:** generates the workflow files for a repository.
 
-Runs work in temporary copies of the repository under `~/.corvid` (set `CORVID_HOME` to move it), never in your own clones. Settings for runs on your computer: `CORVID_MODEL` (default `gpt-5.5`), `CORVID_VERIFY_COMMAND` (checked before a fix is offered), and `CORVID_UI_PORT`.
+Runs work in temporary copies of the repository under `~/.corvid` (set `CORVID_HOME` to move it), never in your own clones. Settings for runs on your computer:
+- `CORVID_MODEL`: default `gpt-5.5`.
+- `CORVID_VERIFY_COMMAND`: overrides discovered checks.
+- `CORVID_SANDBOX`: `auto` by default, which runs checks in Docker when it's running and on this computer otherwise. Also `docker` or `host`.
+- `CORVID_SANDBOX_MEMORY`, `CORVID_SANDBOX_CPUS`, `CORVID_SANDBOX_PIDS`, `CORVID_SANDBOX_NETWORK` (`bridge` or `none`) and `CORVID_SANDBOX_IMAGE`: sandbox limits and image.
+- `CORVID_UI_PORT`.
+
+Running checks means running the pull request's code. Leave Docker running when you review pull requests from people you don't trust.
 
 ## Development
 

@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+- Fixes are checked before and after: corvid finds install, typecheck, lint and test commands (npm, pnpm, yarn and bun projects, Python, Go, Rust, Makefile) and compares the results. Fix CI ships only when checks pass. Merges and production fixes may ship on an already-failing repository if they don't make it worse. Reports show a before/after table. New `discover_checks` input.
+- Safety gates on every AI-written change: blocks deleted tests, workflow, `.git` or `.corvid/` edits, credentials in added lines, and changes over `max_diff_bytes`. For merges only corvid's own edits are gated, which fixes resolutions being refused when the base branch had changed workflow files.
+- Optional Docker sandbox for checks (`sandbox: docker|auto`, dashboard default `auto`): no credentials, all capabilities dropped, memory, CPU and process limits.
+- Files that checks create during a fix (coverage, rewritten lockfiles, virtualenvs) are cleaned up and never committed.
+
 - Production signals: reviews receive recent ProdTruth errors and PostHog exceptions whose stack traces, routes or functions touch the pull request. New `prodtruth_*`, `posthog_*` and `signals_days` inputs.
 - Dashboard Production tab: per-repository connections stored privately on this computer, production health, related and other errors, and "Fix in this PR" / "Ask why it happens" for any error. Fixes are previewed before any push and marked `Corvid-Fix: prod`.
 

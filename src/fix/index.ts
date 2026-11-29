@@ -3,14 +3,11 @@ import { runAgent } from "../runtime/run-agent";
 import { collectFailedChecks, type FailedCheck } from "./ci-logs";
 import {
   FIX_TRAILER,
-  changedPaths,
   checkoutHeadBranch,
-  commitAll,
   configureIdentity,
   conflictedFiles,
   diffStat,
   fetchBase,
-  forbiddenPaths,
   git,
   hasConflictMarkers,
   headCommitMessage,
@@ -18,6 +15,19 @@ import {
   pushHead,
   startMerge,
 } from "./git";
+import {
+  acceptable,
+  compareChecks,
+  excludeScratch,
+  renderChecks,
+  runChecks,
+  withoutArtifacts,
+  type CheckRun,
+  type FixMode,
+} from "./checks";
+import { discoverChecks, type CheckPlan } from "./discover";
+import { gateStaged } from "./gates";
+import { createExecutor, type Executor, type SandboxMode } from "./sandbox";
 import {
   FIX_CI_SYSTEM_PROMPT,
   FIX_PROD_SYSTEM_PROMPT,
@@ -30,7 +40,6 @@ import {
   SubmitResolutionParameters,
   createFixTools,
   createSubmitTool,
-  runVerifyCommand,
   type SubmitFix,
   type SubmitResolution,
 } from "./tools";
@@ -45,7 +54,14 @@ export type FixOptions = {
   /** True when the push token is the workflow's own GITHUB_TOKEN. */
   usingWorkflowToken: boolean;
   cwd: string;
+  /** An explicit check command. Overrides discovery. */
   verifyCommand?: string;
+  /** Work out checks from the repository when no command is set. Default true. */
+  discoverChecks?: boolean;
+  /** Where checks run: host, docker, or auto (Docker when available). Default host. */
+  sandbox?: SandboxMode;
+  /** Larger changes are never pushed automatically. */
+  maxDiffBytes?: number;
   serverUrl?: string;
   /** Posts or updates corvid's comment on the PR. */
   report: (body: string) => Promise<void>;
@@ -100,20 +116,56 @@ function ciTriggerNote(options: FixOptions): string {
     : "";
 }
 
-async function verifyOrExplain(
+type Checking = { plan: CheckPlan; executor: Executor; before?: CheckRun };
+
+/** Finds the repository's checks and runs them once on the untouched code. */
+async function prepareChecks(options: FixOptions): Promise<Checking> {
+  const found = discoverChecks(options.cwd, options.verifyCommand);
+  const plan =
+    options.discoverChecks === false && !options.verifyCommand?.trim()
+      ? { ...found, steps: [], source: "none" }
+      : found;
+  const executor = createExecutor(options.sandbox ?? "host", plan.image);
+  if (!plan.steps.length) return { plan, executor };
+  excludeScratch(options.cwd, plan.scratch);
+  console.log(
+    `corvid: running baseline checks from ${plan.source} ${executor.describe}: ${plan.steps.map((s) => s.name).join(", ")}`,
+  );
+  const before = await withoutArtifacts(options.cwd, () =>
+    runChecks(plan.steps, executor, options.cwd),
+  );
+  return { plan, executor, before };
+}
+
+/** Runs the checks on the committed change and decides whether it may ship. */
+async function judge(
   options: FixOptions,
+  checking: Checking,
+  mode: FixMode,
 ): Promise<{ ok: boolean; note: string }> {
-  if (!options.verifyCommand) return { ok: true, note: "" };
-  const result = await runVerifyCommand(options.verifyCommand, options.cwd);
-  const ok = result.exitCode === 0 && !result.timedOut;
-  const tail = result.output.trim().split("\n").slice(-25).join("\n");
+  const { plan, executor, before } = checking;
+  const after = plan.steps.length
+    ? await withoutArtifacts(options.cwd, () =>
+        runChecks(plan.steps, executor, options.cwd),
+      )
+    : undefined;
+  const verdict = compareChecks(before, after);
+  const ok = acceptable(mode, verdict);
   return {
     ok,
-    note: ok
-      ? `\n\n✅ \`${options.verifyCommand}\` passes on the result.`
-      : `\n\n❌ \`${options.verifyCommand}\` still fails${result.timedOut ? " (timed out)" : ""}, so nothing was pushed:\n\n\`\`\`\n${tail}\n\`\`\``,
+    note: renderChecks({ plan, executor, before, after, verdict, pushed: ok }),
   };
 }
+
+/** Throws away an uncommitted change (staged or not) and any new files. */
+function discardWorkingChanges(cwd: string): void {
+  git(["reset", "-q"], { cwd, allowFail: true });
+  git(["checkout", "--", "."], { cwd, allowFail: true });
+  git(["clean", "-fd"], { cwd, allowFail: true });
+}
+
+const blockedNote = (blockers: string[]) =>
+  `\n\nNothing was pushed because ${blockers.length === 1 ? blockers[0] : `of these safety checks:\n${blockers.map((b) => `- ${b}`).join("\n")}`}.`;
 
 export async function runFixCi(
   options: FixOptions & {
@@ -170,6 +222,7 @@ export async function runFixCi(
     ["diff", "--stat", `refs/remotes/origin/${pr.base.ref}...HEAD`],
     { cwd, allowFail: true },
   );
+  const checking = await prepareChecks(options);
 
   let submitted: SubmitFix | undefined;
   await agentRunner({
@@ -182,12 +235,16 @@ export async function runFixCi(
       baseRef: pr.base.ref,
       checks,
       changedFiles,
-      hasVerify: Boolean(options.verifyCommand),
+      hasVerify: checking.plan.steps.length > 0,
       source: options.source,
     }),
     model: options.model,
     tools: [
-      ...createFixTools({ cwd, verifyCommand: options.verifyCommand }),
+      ...createFixTools({
+        cwd,
+        steps: checking.plan.steps,
+        executor: checking.executor,
+      }),
       createSubmitTool<SubmitFix>(
         "submit_fix",
         SubmitFixParameters,
@@ -202,31 +259,47 @@ export async function runFixCi(
   const failing = checks.map((check) => `\`${check.name}\``).join(", ");
   const diagnosis = `**${production ? "Error" : "Failing"}:** ${failing}\n\n**Cause:** ${fix.rootCause}\n\n${fix.summary}`;
 
-  const paths = changedPaths(cwd);
-  const forbidden = forbiddenPaths(paths);
-  if (forbidden.length)
-    throw new Error(
-      `corvid: refusing to push changes to protected paths: ${forbidden.join(", ")}`,
-    );
-  if (paths.length === 0 || !fix.confident) {
-    git(["checkout", "--", "."], { cwd, allowFail: true });
-    git(["clean", "-fd"], { cwd, allowFail: true });
+  git(["add", "-A"], { cwd });
+  const staged = git(["diff", "--cached", "--name-only"], { cwd });
+  if (!staged || !fix.confident) {
+    discardWorkingChanges(cwd);
     await options.report(
       `${header(label)}\n\n${diagnosis}\n\nNo commit was pushed${fix.confident ? "" : " because corvid was not confident in a fix"}.`,
     );
     return { status: "needs_human", reason: fix.rootCause };
   }
-
-  const verified = await verifyOrExplain(options);
-  if (!verified.ok) {
-    await options.report(`${header(label)}\n\n${diagnosis}${verified.note}`);
-    return { status: "needs_human", reason: "verify command failed" };
+  const blockers = gateStaged(cwd, "HEAD", {
+    maxDiffBytes: options.maxDiffBytes,
+  });
+  if (blockers.length) {
+    discardWorkingChanges(cwd);
+    await options.report(
+      `${header(label)}\n\n${diagnosis}${blockedNote(blockers)}`,
+    );
+    return { status: "needs_human", reason: blockers.join("; ") };
   }
 
-  const sha = commitAll(
-    `${fix.commitTitle.slice(0, 72)}\n\n${fix.summary}\n\n${FIX_TRAILER}: ${production ? "prod" : "ci"}`,
-    cwd,
+  git(
+    [
+      "commit",
+      "--no-verify",
+      "-q",
+      "-m",
+      `${fix.commitTitle.slice(0, 72)}\n\n${fix.summary}\n\n${FIX_TRAILER}: ${production ? "prod" : "ci"}`,
+    ],
+    { cwd },
   );
+  const sha = git(["rev-parse", "HEAD"], { cwd });
+  const verified = await judge(
+    options,
+    checking,
+    production ? "fix-prod" : "fix-ci",
+  );
+  if (!verified.ok) {
+    git(["reset", "-q", "--hard", pr.head.sha], { cwd });
+    await options.report(`${header(label)}\n\n${diagnosis}${verified.note}`);
+    return { status: "needs_human", reason: "checks did not pass" };
+  }
   if (options.dryRun)
     return preview(options, pr, sha, `${diagnosis}${verified.note}`);
   pushHead({
@@ -240,6 +313,13 @@ export async function runFixCi(
     `${header(label)}\n\n${diagnosis}\n\nPushed ${sha.slice(0, 7)} to \`${pr.head.ref}\`:\n\n\`\`\`\n${stat}\n\`\`\`${verified.note}${ciTriggerNote(options)}`,
   );
   return { status: "pushed", sha };
+}
+
+function isAncestorOf(ref: string, cwd: string): boolean {
+  return (
+    git(["rev-list", "--count", `HEAD..${ref}`], { cwd, allowFail: true }) ===
+    "0"
+  );
 }
 
 function commitsTouching(range: string, path: string, cwd: string): string {
@@ -273,6 +353,14 @@ export async function runResolveConflicts(
   fetchBase(pr.base.ref, cwd);
   const base = `refs/remotes/origin/${pr.base.ref}`;
   const mergeBase = git(["merge-base", "HEAD", base], { cwd });
+  // Checked before the baseline so an up-to-date branch costs no check run.
+  if (isAncestorOf(base, cwd)) {
+    await options.report(
+      `${header("resolve conflicts")}\n\n\`${pr.head.ref}\` already contains \`${pr.base.ref}\`. There is nothing to resolve.`,
+    );
+    return { status: "no_change", reason: "up to date" };
+  }
+  const checking = await prepareChecks(options);
   const attempt = startMerge(pr.base.ref, cwd);
   const mergeTitle = `Merge ${pr.base.ref} into ${pr.head.ref}`;
 
@@ -311,11 +399,15 @@ export async function runResolveConflicts(
           prCommits: commitsTouching(`${mergeBase}..HEAD`, path, cwd),
           baseCommits: commitsTouching(`${mergeBase}..${base}`, path, cwd),
         })),
-        hasVerify: Boolean(options.verifyCommand),
+        hasVerify: checking.plan.steps.length > 0,
       }),
       model: options.model,
       tools: [
-        ...createFixTools({ cwd, verifyCommand: options.verifyCommand }),
+        ...createFixTools({
+          cwd,
+          steps: checking.plan.steps,
+          executor: checking.executor,
+        }),
         createSubmitTool<SubmitResolution>(
           "submit_resolution",
           SubmitResolutionParameters,
@@ -335,13 +427,30 @@ export async function runResolveConflicts(
     const unresolved = attempt.files.filter((path) =>
       hasConflictMarkers(path, cwd),
     );
-    const forbidden = forbiddenPaths(changedPaths(cwd));
-    if (unresolved.length || forbidden.length || !resolution!.confident) {
+    // Gate only what corvid wrote: conflicted files and anything else it edited.
+    // What the base branch brings in was already reviewed on the base branch.
+    const touched = [
+      ...new Set([
+        ...attempt.files,
+        ...git(["diff", "--name-only"], { cwd, allowFail: true })
+          .split("\n")
+          .filter(Boolean),
+        ...git(["ls-files", "--others", "--exclude-standard"], { cwd })
+          .split("\n")
+          .filter(Boolean),
+      ]),
+    ];
+    git(["add", "-A"], { cwd });
+    const blockers = gateStaged(cwd, pr.head.sha, {
+      paths: touched,
+      maxDiffBytes: options.maxDiffBytes,
+    });
+    if (unresolved.length || blockers.length || !resolution!.confident) {
       git(["merge", "--abort"], { cwd, allowFail: true });
       const reason = unresolved.length
         ? `conflict markers remain in ${unresolved.join(", ")}`
-        : forbidden.length
-          ? `the resolution touched protected paths: ${forbidden.join(", ")}`
+        : blockers.length
+          ? blockers.join("; ")
           : "corvid was not confident the resolution keeps both sides' intent";
       await options.report(
         `${header("resolve conflicts")}\n\n${resolution!.summary}\n\nNothing was pushed: ${reason}.${renderFiles(resolution!)}`,
@@ -350,21 +459,25 @@ export async function runResolveConflicts(
     }
   }
 
-  const verified = await verifyOrExplain(options);
-  if (!verified.ok) {
-    git(["merge", "--abort"], { cwd, allowFail: true });
-    await options.report(
-      `${header("resolve conflicts")}\n\n${resolution?.summary ?? "The merge was clean."}${verified.note}`,
-    );
-    return { status: "needs_human", reason: "verify command failed" };
-  }
-
   const body = resolution
     ? `${resolution.summary}\n\n${FIX_TRAILER}: resolve`
     : `${FIX_TRAILER}: resolve`;
-  const sha = commitAll(`${mergeTitle}\n\n${body}`, cwd);
+  git(["add", "-A"], { cwd });
   if (conflictedFiles(cwd).length)
     throw new Error("corvid: merge commit still has unmerged paths.");
+  git(["commit", "--no-verify", "-q", "-m", `${mergeTitle}\n\n${body}`], {
+    cwd,
+  });
+  const sha = git(["rev-parse", "HEAD"], { cwd });
+
+  const verified = await judge(options, checking, "resolve");
+  if (!verified.ok) {
+    git(["reset", "-q", "--hard", pr.head.sha], { cwd });
+    await options.report(
+      `${header("resolve conflicts")}\n\n${resolution?.summary ?? "The merge was clean."}${verified.note}`,
+    );
+    return { status: "needs_human", reason: "checks got worse" };
+  }
   if (options.dryRun)
     return preview(
       options,

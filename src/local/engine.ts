@@ -54,6 +54,9 @@ export type EngineConfig = {
   token: string;
   model: string;
   verifyCommand?: string;
+  /** Where checks run on this computer. Default auto: Docker when it is running. */
+  sandbox?: "host" | "docker" | "auto";
+  discoverChecks?: boolean;
   serverUrl?: string;
 };
 
@@ -366,6 +369,8 @@ async function executeChange(
     usingWorkflowToken: false,
     cwd: work,
     verifyCommand: config.verifyCommand,
+    sandbox: config.sandbox ?? "auto",
+    discoverChecks: config.discoverChecks ?? true,
     serverUrl: config.serverUrl,
     report: async (body: string) => {
       summary = body;

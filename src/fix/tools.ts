@@ -9,6 +9,9 @@ import {
   createWriteTool,
 } from "@mariozechner/pi-coding-agent";
 import { confineTools } from "../runtime/tools/confine";
+import { runChecks, withoutArtifacts } from "./checks";
+import type { CheckStep } from "./discover";
+import type { Executor } from "./sandbox";
 
 function isWithin(root: string, path: string): boolean {
   const rel = relative(root, path);
@@ -87,7 +90,7 @@ export function runVerifyCommand(
   return new Promise((done) => {
     const child = spawn("bash", ["-c", command], {
       cwd,
-      env: sanitizedEnv(),
+      env: { ...sanitizedEnv(), CI: "true" },
       stdio: ["ignore", "pipe", "pipe"],
     });
     let output = "";
@@ -115,12 +118,18 @@ export function runVerifyCommand(
 
 const MAX_VERIFY_RUNS = 4;
 
-export function createVerifyTool(command: string, cwd: string): AgentTool<any> {
+/** Lets the agent run the repository's checks on its work, at most a few times. */
+export function createVerifyTool(
+  steps: CheckStep[],
+  cwd: string,
+  executor: Executor,
+): AgentTool<any> {
   let runs = 0;
+  const list = steps.map((s) => `${s.name}: \`${s.command}\``).join("; ");
   return {
     name: "run_checks",
     label: "Run checks",
-    description: `Runs the repository's configured check command (\`${command}\`) on the current working tree and returns the exit code and the end of its output. At most ${MAX_VERIFY_RUNS} runs.`,
+    description: `Runs the repository's checks on the current working tree (${list}) ${executor.describe}, stopping at the first failure, and returns each step's exit code and the end of its output. At most ${MAX_VERIFY_RUNS} runs.`,
     parameters: Type.Object({}),
     executionMode: "sequential",
     execute: async () => {
@@ -131,16 +140,23 @@ export function createVerifyTool(command: string, cwd: string): AgentTool<any> {
           ],
           details: {},
         };
-      const result = await runVerifyCommand(command, cwd);
-      const tail = result.output.slice(-8000);
+      const run = await withoutArtifacts(cwd, () =>
+        runChecks(steps, executor, cwd),
+      );
+      const text = run.results
+        .map(
+          (r) =>
+            `## ${r.name} (\`${r.command}\`): exit ${r.exitCode}${r.timedOut ? " (timed out)" : ""}${r.exitCode ? `\n${r.tail.slice(-6000)}` : ""}`,
+        )
+        .join("\n\n");
       return {
         content: [
           {
             type: "text",
-            text: `exit code ${result.exitCode}${result.timedOut ? " (timed out)" : ""}\n${tail}`,
+            text: `${run.passed ? "All checks passed." : `Failed at ${run.failedAt}.`}\n\n${text}`,
           },
         ],
-        details: { exitCode: result.exitCode },
+        details: { passed: run.passed },
       };
     },
   };
@@ -213,13 +229,16 @@ export function createSubmitTool<T>(
 
 export function createFixTools(args: {
   cwd: string;
-  verifyCommand?: string;
+  steps?: CheckStep[];
+  executor?: Executor;
 }): AgentTool<any>[] {
-  const { cwd, verifyCommand } = args;
+  const { cwd, steps = [], executor } = args;
   return [
     ...confineTools(createReadOnlyTools(cwd), cwd, [cwd]),
     confineWrites(createEditTool(cwd), cwd),
     confineWrites(createWriteTool(cwd), cwd),
-    ...(verifyCommand ? [createVerifyTool(verifyCommand, cwd)] : []),
+    ...(steps.length && executor
+      ? [createVerifyTool(steps, cwd, executor)]
+      : []),
   ];
 }

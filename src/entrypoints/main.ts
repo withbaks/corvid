@@ -95,6 +95,18 @@ import {
 
 const DEFAULT_MODEL = "gpt-5.5";
 
+function sandboxMode(
+  raw: string | undefined,
+  fallback: "host" | "docker" | "auto",
+): "host" | "docker" | "auto" {
+  const value = raw?.trim().toLowerCase();
+  if (!value) return fallback;
+  if (value === "host" || value === "docker" || value === "auto") return value;
+  throw new Error(
+    `corvid: sandbox must be host, docker or auto (got "${raw}").`,
+  );
+}
+
 function envFlag(name: string, defaultValue: boolean): boolean {
   const raw = process.env[name];
   if (raw == null || raw === "") return defaultValue;
@@ -259,6 +271,9 @@ async function run(): Promise<void> {
           process.env.DEFAULT_WORKFLOW_TOKEN,
       cwd: workspacePath,
       verifyCommand: process.env.VERIFY_COMMAND?.trim() || undefined,
+      discoverChecks: envFlag("DISCOVER_CHECKS", true),
+      sandbox: sandboxMode(process.env.CORVID_SANDBOX, "host"),
+      maxDiffBytes: Number(process.env.MAX_DIFF_BYTES) || undefined,
       serverUrl: GITHUB_SERVER_URL,
     };
 

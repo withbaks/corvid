@@ -252,7 +252,7 @@
         localBlocked
           ? `<p class="note">To run on this computer, restart the dashboard with <code>OPENAI_API_KEY</code> set (for example in a <code>.env</code> file next to package.json), or switch to GitHub Actions.</p>`
           : local
-            ? `<p class="hint">Runs here with <code>${esc(state.status.model)}</code>${state.status.verifyCommand ? `, checking fixes with <code>${esc(state.status.verifyCommand)}</code>` : ""}. Nothing is posted or pushed unless you choose to.</p>`
+            ? `<p class="hint">Runs here with <code>${esc(state.status.model)}</code>. ${checksWhere()} Nothing is posted or pushed unless you choose to.</p>`
             : `<p class="hint">Posts an <code>@corvid</code> comment from your account; your repository's corvid workflow does the work.</p>`
       }
 
@@ -276,6 +276,21 @@
       <div id="tab-body">${tabBody()}</div>`;
     if (state.tab === "files") loadFiles();
     if (state.tab === "production") loadSignals();
+  }
+
+  /** Where fixes get checked, in words: the sandbox setting and whether Docker is up. */
+  function checksWhere() {
+    const { sandbox, docker, verifyCommand } = state.status;
+    const what = verifyCommand
+      ? `<code>${esc(verifyCommand)}</code>`
+      : "the repository's own checks";
+    if (sandbox === "host")
+      return `Fixes are checked with ${what}, run directly on this computer.`;
+    if (docker)
+      return `Fixes are checked with ${what}, run in a Docker sandbox.`;
+    if (sandbox === "docker")
+      return `<span class="error">Docker isn't running, and the sandbox is set to docker, so fixes can't be checked. Start Docker.</span>`;
+    return `Fixes are checked with ${what}, run directly on this computer. Start Docker to run them in a sandbox.`;
   }
 
   function tabBody() {

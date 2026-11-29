@@ -12,6 +12,7 @@ import { join, normalize } from "path";
 import { Octokit } from "@octokit/rest";
 import { graphql } from "@octokit/graphql";
 import { gitAuthEnv } from "../src/fix/git";
+import { dockerAvailable } from "../src/fix/sandbox";
 import {
   discardRun,
   publishReview,
@@ -47,6 +48,10 @@ const NAME = /^[A-Za-z0-9_.-]{1,100}$/;
 type Clients = { rest: Octokit; gql: typeof graphql; token: string };
 const MODEL = process.env.CORVID_MODEL?.trim() || "gpt-5.5";
 const VERIFY_COMMAND = process.env.CORVID_VERIFY_COMMAND?.trim() || undefined;
+const SANDBOX =
+  (["host", "docker", "auto"] as const).find(
+    (m) => m === process.env.CORVID_SANDBOX?.trim().toLowerCase(),
+  ) ?? "auto";
 const RUN_TYPES = new Set(["review", "fix-ci", "fix-prod", "resolve", "ask"]);
 const signalCache = new Map<string, { at: number; report: SignalReport }>();
 const REVIEW_KINDS = new Set(["code", "security"]);
@@ -316,6 +321,8 @@ async function engineConfig(): Promise<EngineConfig> {
     token: c.token,
     model: MODEL,
     verifyCommand: VERIFY_COMMAND,
+    sandbox: SANDBOX,
+    discoverChecks: process.env.CORVID_DISCOVER_CHECKS !== "false",
   };
 }
 
@@ -408,6 +415,8 @@ async function route(request: Request): Promise<Response> {
       openai: Boolean(process.env.OPENAI_API_KEY?.trim()),
       model: MODEL,
       verifyCommand: VERIFY_COMMAND ?? null,
+      sandbox: SANDBOX,
+      docker: dockerAvailable(),
     });
   if (parts[1] === "runs") {
     if (parts.length === 2) {

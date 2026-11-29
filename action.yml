@@ -57,9 +57,21 @@ inputs:
     required: false
     default: "medium"
   verify_command:
-    description: "Shell command corvid runs to check a fix or merge before pushing, e.g. 'bun test' or 'npm ci && npm test'. Runs without corvid's keys or tokens in its environment. Empty skips verification."
+    description: "Shell command corvid runs before and after a fix or merge, e.g. 'npm ci && npm test'. Overrides discovered checks. Runs without corvid's keys or tokens in its environment."
     required: false
     default: ""
+  discover_checks:
+    description: "When verify_command is empty, work out install/typecheck/lint/test commands from the repository (package.json, pyproject.toml, go.mod, Cargo.toml, Makefile). Checks run before and after every fix. Default: true."
+    required: false
+    default: "true"
+  sandbox:
+    description: "Where checks run: host (the runner itself; each job is already a fresh VM), docker (a locked-down container), or auto. Default: host."
+    required: false
+    default: "host"
+  max_diff_bytes:
+    description: "Fixes and resolutions larger than this are never pushed. Default: 200000."
+    required: false
+    default: "200000"
   auto_fix_ci:
     description: "On workflow_run events for a failed run on a pull request branch, run /fix-ci automatically. At most one automatic fix per human push. Default: false."
     required: false
@@ -190,6 +202,9 @@ runs:
         CORVID_REASONING_EFFORT: ${{ inputs.reasoning_effort }}
         FIX_MODEL: ${{ inputs.fix_model }}
         VERIFY_COMMAND: ${{ inputs.verify_command }}
+        DISCOVER_CHECKS: ${{ inputs.discover_checks }}
+        CORVID_SANDBOX: ${{ inputs.sandbox }}
+        MAX_DIFF_BYTES: ${{ inputs.max_diff_bytes }}
         AUTO_FIX_CI: ${{ inputs.auto_fix_ci }}
         PRODTRUTH_URL: ${{ inputs.prodtruth_url }}
         PRODTRUTH_TOKEN: ${{ inputs.prodtruth_token }}
